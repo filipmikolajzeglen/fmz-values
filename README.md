@@ -1,5 +1,7 @@
 # FMZ Values
 
+**English** · [Polski](README.pl.md)
+
 `Input<T>` records whether the caller supplied an argument. `Choice<T>` records whether the caller made a decision or left it to the recipient. Both types are immutable, serializable wrappers for Java 21.
 
 | Caller intent | `Input<T>` | `Choice<T>` |
