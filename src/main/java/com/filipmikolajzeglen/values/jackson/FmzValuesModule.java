@@ -1,6 +1,8 @@
 package com.filipmikolajzeglen.values.jackson;
 
 import java.io.IOException;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -12,16 +14,21 @@ import com.fasterxml.jackson.databind.BeanProperty;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.SerializerProvider;
 import com.fasterxml.jackson.databind.deser.ContextualDeserializer;
 import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.filipmikolajzeglen.values.Choice;
 import com.filipmikolajzeglen.values.Input;
+import com.filipmikolajzeglen.values.InvalidValueException;
+import com.filipmikolajzeglen.values.ScalarCodec;
 
 /** Jackson 2 support. An empty object means omitted/default, a value member means supplied. */
 public final class FmzValuesModule extends SimpleModule
 {
+   private final Set<Class<?>> registered = new HashSet<>();
+
    public FmzValuesModule()
    {
       super("fmz-values");
@@ -29,6 +36,46 @@ public final class FmzValuesModule extends SimpleModule
       addSerializer(Choice.class, new Writer<>(Choice::isExplicit, choice -> choice.orDefault(null)));
       addDeserializer(Input.class, new Reader<>(Input::omitted, Input::of, null));
       addDeserializer(Choice.class, new Reader<>(Choice::useDefault, Choice::of, null));
+   }
+
+   /** Register before installing the module on the mapper. */
+   public <V> FmzValuesModule addValue(ScalarCodec<V, ?> codec)
+   {
+      Class<V> type = codec.valueType();
+      if (type == Input.class || type == Choice.class || !registered.add(type))
+      {
+         throw new IllegalArgumentException("Duplicate mapping for " + type.getName());
+      }
+      addSerializer(type, new JsonSerializer<V>()
+      {
+         @Override
+         public void serialize(V value, JsonGenerator generator, SerializerProvider provider) throws IOException
+         {
+            provider.defaultSerializeValue(codec.encode(value), generator);
+         }
+      });
+      addDeserializer(type, new JsonDeserializer<V>()
+      {
+         @Override
+         public V deserialize(JsonParser parser, DeserializationContext context) throws IOException
+         {
+            try
+            {
+               return codec.decode(switch (parser.currentToken())
+               {
+                  case VALUE_STRING -> parser.getText();
+                  case VALUE_NUMBER_INT -> parser.getBigIntegerValue();
+                  case VALUE_TRUE, VALUE_FALSE -> parser.getBooleanValue();
+                  default -> throw new InvalidValueException("value.type", "Expected a JSON scalar for " + type.getSimpleName());
+               });
+            }
+            catch (IllegalArgumentException | ArithmeticException e)
+            {
+               throw JsonMappingException.from(parser, "Invalid " + type.getSimpleName(), e);
+            }
+         }
+      });
+      return this;
    }
 
    private static final class Writer<T> extends JsonSerializer<T>

@@ -4,6 +4,8 @@ import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.core.type.TypeReference
 import com.fasterxml.jackson.databind.JsonMappingException
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.filipmikolajzeglen.values.validation.ValidationErrors
+import jakarta.validation.ConstraintViolationException
 import jakarta.validation.Validation
 import org.hibernate.validator.messageinterpolation.ParameterMessageInterpolator
 import spock.lang.Specification
@@ -68,5 +70,28 @@ class ValuesIntegrationSpec extends Specification {
 
       cleanup:
       factory?.close()
+   }
+
+   def "constraint errors have deterministic paths and codes without a rejected-value field"() {
+      given:
+      def factory = Validation.byDefaultProvider().configure()
+            .messageInterpolator(new ParameterMessageInterpolator()).buildValidatorFactory()
+      def dto = new Arguments(label: Input.of(' '), active: Choice.of(Input.of(null)))
+      def violations = factory.validator.validate(dto)
+      def errors = ValidationErrors.from(new ConstraintViolationException(violations))
+
+      expect:
+      errors*.path == ['active', 'label']
+      errors*.code == ['NotNull', 'NotBlank']
+      errors.every { !it.message().isBlank() }
+
+      when:
+      errors.clear()
+
+      then:
+      thrown(UnsupportedOperationException)
+
+      cleanup:
+      factory.close()
    }
 }

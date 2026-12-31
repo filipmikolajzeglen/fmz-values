@@ -12,7 +12,7 @@ Use Java `Optional<T>` for a result with zero or one non-null value, including `
 
 ## Installation
 
-Run `mvn clean install` with JDK 21 and `com.filipmikolajzeglen:fmz-parent:2.0.4` available. The two types need only the JDK at runtime. Jackson 2 and Jakarta Validation are optional.
+Run `mvn clean install` with JDK 21 and `com.filipmikolajzeglen:fmz-parent:2.0.4` available. The two types need only the JDK at runtime. Jackson 2, Jakarta Validation and Jakarta Persistence are optional. Add the API and implementation for each adapter you use.
 
 ```xml
 <dependency>
@@ -63,3 +63,61 @@ Jackson 2 discovers `com.filipmikolajzeglen.values.jackson.FmzValuesModule` thro
 A Jakarta Validation provider discovers both value extractors through `ServiceLoader`. Put `@NotNull` on the wrapper to reject a null reference and on the type argument to reject an explicitly supplied null. For example, `@NotNull Input<@NotNull String> label = Input.omitted()` accepts omission. Add `@NotBlank` to the type argument when blank strings are invalid.
 
 See [value tests](src/test/groovy/com/filipmikolajzeglen/values/ValuesSpec.groovy) and [JSON and validation tests](src/test/groovy/com/filipmikolajzeglen/values/ValuesIntegrationSpec.groovy).
+
+## Domain values and validation errors
+
+Put invariants in the domain type. Calling the same constructor from an assembler, a JSON reader or a JPA converter makes the same checks apply at every entry point.
+
+```java
+import com.filipmikolajzeglen.values.InvalidValueException;
+
+public record Minutes(int value) {
+    public Minutes {
+        if (value <= 0) {
+            throw new InvalidValueException("minutes.positive", "Expected a positive number of minutes");
+        }
+    }
+}
+```
+
+Use `failure.at("minutes")` on an `InvalidValueException` to get a `ValidationError(path, code, message)`. Put constraints on a command or query for rules specific to that operation. With a Jakarta Validation provider, `com.filipmikolajzeglen.values.validation.ValidationErrors.from(failure)` maps a `ConstraintViolationException` to an immutable list sorted by path, annotation name and message. A supplied null in `Input<@NotNull Minutes>` produces code `NotNull`. An omitted input skips the type argument constraint.
+
+The errors contain no reference to the bean or rejected value. Use messages that do not interpolate sensitive fields. Translate the codes at the application boundary. Catch persistence failures separately from caller errors, even when both originate from the same constructor.
+
+## Single-column JPA values
+
+Add `jakarta.persistence:jakarta.persistence-api` and a JPA provider. Keep a concrete converter next to the persistent model.
+
+```java
+import com.filipmikolajzeglen.values.jpa.ValueConverter;
+import jakarta.persistence.Converter;
+
+@Converter
+public class MinutesConverter extends ValueConverter<Minutes, Integer> {
+    public MinutesConverter() {
+        super(Minutes::value, Minutes::new);
+    }
+}
+```
+
+Use `@Convert(converter = MinutesConverter.class)` on the `Minutes` field. SQL `NULL` and Java `null` pass through without invoking either function. A mapping returning null for a non-null argument fails. Invalid stored values fail on read. Define nullability and check constraints in the schema as well. Use `@Embeddable` for a structured value stored in several columns. Keep generated identifiers in a type supported by your provider.
+
+## Scalar JSON values
+
+Register one mapping per domain type. For Jackson 2, configure the module **before** registering it with the mapper. Register this configured instance first if using module discovery, because Jackson can ignore a second module with the same ID.
+
+```java
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.filipmikolajzeglen.values.ScalarCodec;
+import com.filipmikolajzeglen.values.jackson.FmzValuesModule;
+
+var minutes = ScalarCodec.of(Minutes.class, Integer.class, Minutes::value, Minutes::new);
+var mapper = new ObjectMapper().registerModule(new FmzValuesModule().addValue(minutes));
+var duration = mapper.readValue("15", Minutes.class);
+```
+
+`Minutes` uses JSON `15`. An `Input<Minutes>` property uses `{"value":15}`. Omission, explicit null and the `Choice` envelope keep their original meaning. Use the same codec in a Spring bean or a Micronaut `ScalarValueSerde` subclass. The mapping is explicit. Legacy formats containing a class name or multiple properties require an application adapter.
+
+Supported scalar types are `String`, `Boolean`, `Integer`, `Long` and `BigInteger`. Integer mappings reject floating-point tokens (including `15.0` and `1e2`), quoted numbers and overflow. The codes are `value.type` and `value.overflow`. A domain failure keeps its own code as the cause of the mapping exception. For exact decimals, define an explicit string contract or a dedicated adapter.
+
+See [converter tests](src/test/groovy/com/filipmikolajzeglen/values/ValueConverterSpec.groovy) and [scalar JSON tests](src/test/groovy/com/filipmikolajzeglen/values/ScalarCodecSpec.groovy).
